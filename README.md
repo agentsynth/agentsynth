@@ -369,6 +369,11 @@ env.close()
 Needs `pip install "agentsynth-ai[browser]"` and a one-time `playwright install chromium`
 (Python 3.10+).
 
+Use `browser_fill` with a field's label or placeholder. `browser_screenshot` returns
+the path to a PNG in the system temporary directory. The file survives `env.close()`
+so a saved trajectory can reference it. Move it for long-term storage or delete it
+when you're done.
+
 ### Calling a real API from its OpenAPI spec
 
 `RestEnvironment` turns any OpenAPI spec into runnable tools — every operation becomes

@@ -19,6 +19,7 @@ the inline runner).
 from __future__ import annotations
 
 import re
+import tempfile
 from typing import Any, Dict, List, Optional
 
 from ..schemas import ToolSpec
@@ -149,6 +150,23 @@ class BrowserEnvironment(Environment):
                 description="Click the link or button matching the text and return the new page.",
                 parameters=_one_string("text", "Visible text of the element to click"),
             ),
+            ToolSpec(
+                name="browser_fill",
+                description="Fill a form field identified by its label or placeholder.",
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "text": {"type": "string", "description": "Field label or placeholder"},
+                        "value": {"type": "string", "description": "Text to enter in the field"},
+                    },
+                    "required": ["text", "value"],
+                },
+            ),
+            ToolSpec(
+                name="browser_screenshot",
+                description="Save the current viewport as a PNG and return its local path.",
+                parameters=_no_args(),
+            ),
         ]
 
     def execute(self, tool_name: str, args: Dict[str, Any]) -> str:
@@ -164,6 +182,10 @@ class BrowserEnvironment(Environment):
                 return self._find(str(args.get("text", "")).strip())
             if tool_name == "browser_click":
                 return self._click(str(args.get("text", "")).strip())
+            if tool_name == "browser_fill":
+                return self._fill(str(args.get("text", "")).strip(), args.get("value"))
+            if tool_name == "browser_screenshot":
+                return self._screenshot()
         except Exception as exc:  # Playwright raises a wide range of errors
             return f"BrowserError: {_first_line(exc)}"
         raise KeyError(tool_name)
@@ -173,6 +195,8 @@ class BrowserEnvironment(Environment):
             return {"url": self._start_url}
         if tool_name in ("browser_find", "browser_click"):
             return {"text": _pick_keyword(query, seed)}
+        if tool_name == "browser_fill":
+            return {"text": "Search", "value": _pick_keyword(query, seed)}
         return {}
 
     # -- tool implementations ------------------------------------------------
@@ -227,6 +251,30 @@ class BrowserEnvironment(Environment):
         target.first.click()
         page.wait_for_load_state("domcontentloaded")
         return self._summary()
+
+    def _fill(self, text: str, value: Any) -> str:
+        if self._page is None:
+            return "BrowserError: no page open; navigate first"
+        if not text or not isinstance(value, str):
+            return "BrowserError: provide a field label or placeholder and a string value"
+        target = self._page.get_by_label(text)
+        if target.count() == 0:
+            target = self._page.get_by_placeholder(text)
+        if target.count() == 0:
+            return f"BrowserError: no field matching {text!r}"
+        target.first.fill(value)
+        return f"Filled field {text!r}"
+
+    def _screenshot(self) -> str:
+        if self._page is None:
+            return "BrowserError: no page open; navigate first"
+        png = self._page.screenshot(type="png")
+        # Trajectories can refer to the artifact after the browser has closed.
+        with tempfile.NamedTemporaryFile(
+            prefix="agentsynth-", suffix=".png", delete=False
+        ) as image:
+            image.write(png)
+            return image.name
 
     def _summary(self) -> str:
         page = self._page

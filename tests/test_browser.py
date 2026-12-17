@@ -7,8 +7,10 @@ Chromium; they're skipped unless `playwright` (and its browser) are available.
 """
 
 import functools
+import tempfile
 import threading
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 
@@ -25,12 +27,22 @@ BROWSER_TOOLS = {
     "browser_links",
     "browser_find",
     "browser_click",
+    "browser_fill",
+    "browser_screenshot",
 }
 
 INDEX_HTML = """<!doctype html><html><head><title>AgentSynth Test Home</title></head>
 <body>
   <h1>Welcome to the AgentSynth test site</h1>
   <p>This page mentions trajectories and verification for the search test.</p>
+  <form onsubmit="event.preventDefault(); document.querySelector('output').textContent =
+      this.elements.query.value + ':' + this.elements.note.value">
+    <label>Search <input name="query"></label>
+    <input name="note" placeholder="Note">
+    <label>Newsletter <input type="checkbox"></label>
+    <button>Show inputs</button>
+  </form>
+  <output></output>
   <a href="page2.html">Go to the pricing page</a>
 </body></html>"""
 
@@ -71,6 +83,20 @@ def test_tool_surface_without_launching_a_browser():
     assert env.sample_args("browser_read", "q", 1) == {}
     text_arg = env.sample_args("browser_find", "compare the pricing tiers", 3)
     assert isinstance(text_arg["text"], str) and text_arg["text"]
+
+
+def test_fill_and_screenshot_contracts_without_a_browser():
+    env = BrowserEnvironment()
+    specs = {tool.name: tool.parameters for tool in env.tools()}
+    assert specs["browser_fill"]["required"] == ["text", "value"]
+    assert specs["browser_screenshot"]["required"] == []
+    assert env.sample_args("browser_fill", "find apricots", 3) == {
+        "text": "Search",
+        "value": _pick_keyword("find apricots", 3),
+    }
+    assert env.sample_args("browser_screenshot", "", 0) == {}
+    for name in ("browser_fill", "browser_screenshot"):
+        assert env.execute(name, {}).startswith("BrowserError: no page open")
 
 
 # --- live browser (skipped unless playwright + chromium are installed) ------
@@ -126,6 +152,47 @@ def test_click_follows_the_link(browser_env, site):
 def test_bad_click_is_a_clean_observation(browser_env, site):
     browser_env.execute("browser_navigate", {"url": site})
     assert browser_env.execute("browser_click", {"text": "no such link"}).startswith("BrowserError")
+
+
+def test_fill_by_label_and_placeholder(browser_env, site):
+    browser_env.execute("browser_navigate", {"url": site})
+    for text, value in (("Search", "apricots"), ("Note", "red apples")):
+        assert not browser_env.execute("browser_fill", {"text": text, "value": value}).startswith(
+            "BrowserError:"
+        )
+    assert "apricots:red apples" in browser_env.execute("browser_click", {"text": "Show inputs"})
+    assert not browser_env.execute("browser_fill", {"text": "Search", "value": ""}).startswith(
+        "BrowserError:"
+    )
+    assert "apricots:red apples" not in browser_env.execute(
+        "browser_click", {"text": "Show inputs"}
+    )
+
+
+def test_bad_fill_is_a_clean_observation(browser_env, site):
+    browser_env.execute("browser_navigate", {"url": site})
+    for args in (
+        {"text": "missing", "value": "x"},
+        {"text": "", "value": "x"},
+        {"text": "Search"},
+        {"text": "Newsletter", "value": "x"},
+    ):
+        assert browser_env.execute("browser_fill", args).startswith("BrowserError:")
+
+
+def test_screenshots_are_distinct_pngs_that_survive_close(browser_env, site, tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    browser_env.execute("browser_navigate", {"url": site})
+    first = Path(browser_env.execute("browser_screenshot", {}))
+    browser_env.execute("browser_click", {"text": "pricing page"})
+    second = Path(browser_env.execute("browser_screenshot", {}))
+    browser_env.close()
+
+    assert first != second
+    assert first.parent == second.parent == tmp_path
+    assert first.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    assert second.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    assert first.read_bytes() != second.read_bytes()
 
 
 def test_generator_drives_browser_tools(browser_env):
